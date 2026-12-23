@@ -219,22 +219,63 @@ function renderStats(d) {
   $("#stUpdated").textContent = d.generated_at ? fmtTip(d.generated_at) : "—";
 }
 
-function renderEdgeCard(e) {
+/* ---------- Playable pool / longshot rules ----------
+   Top Picks (and Bankroll) = real, playable +EV bets only:
+   no longshots (odds >= +250 or model win prob < 35%) and no unplayable heavy chalk (odds < -250).
+   Longshots tab = undervalued underdogs at +250 or longer with positive EV. */
+const LONGSHOT_MIN_ODDS = 250;
+const HEAVY_CHALK_ODDS = -250;
+const MIN_TOP_WIN_PROB = 0.35;
+
+function amerOdds(e) {
+  const p = Number(e && e.price);
+  return Number.isFinite(p) && p !== 0 ? p : null;
+}
+function isLongshotOdds(e) {
+  const p = amerOdds(e);
+  return p != null && p >= LONGSHOT_MIN_ODDS;
+}
+function isPlayableTopPick(e) {
+  const p = amerOdds(e);
+  if (p != null && (p >= LONGSHOT_MIN_ODDS || p < HEAVY_CHALK_ODDS)) return false;
+  if ((Number(e.win_prob) || 0) < MIN_TOP_WIN_PROB) return false;
+  return Number(e.ev_pct) > 0;
+}
+function byConfidence(a, b) {
+  return (Number(b.win_prob) || 0) - (Number(a.win_prob) || 0) || (Number(b.ev_pct) || 0) - (Number(a.ev_pct) || 0);
+}
+function byEv(a, b) {
+  return (Number(b.ev_pct) || 0) - (Number(a.ev_pct) || 0) || (Number(b.win_prob) || 0) - (Number(a.win_prob) || 0);
+}
+function winPctText(e) {
+  return Math.round((Number(e.win_prob) || 0) * 100) + "%";
+}
+// Keep any "giving them a N% win probability" in the blurb identical to the subtitle's rounded win prob
+// (older cached data files wrote the un-adjusted model probability there).
+function whyText(e, text) {
+  const t = String(text == null ? (e && e.why) || "" : text);
+  if (!e || e.win_prob == null) return t;
+  return t.replace(/giving them an? \d+(?:\.\d+)?% win probability/g, "giving them a " + winPctText(e) + " win probability");
+}
+
+function renderEdgeCard(e, opts) {
+  opts = opts || {};
   const tmBadge = e.is_trading_market ? '<span class="badge badge-tm">Trading Mkt</span>' : "";
   const agreeBadge = e.agreement === "strong" ? '<span class="badge badge-agree">KP + Torvik Agree</span>' : "";
   const liveBadge = e.status !== "scheduled" ? '<span class="badge badge-live">' + esc(e.status) + "</span>" : "";
   const fairDisp = e.market.endsWith("ml") ? fmtAmer(e.fair_line) : (e.market.endsWith("spread") ? fmtSigned(e.fair_line) : Number(e.fair_line).toFixed(1));
 
   return (
-    '<article class="card">' +
+    '<article class="card' + (opts.longshot ? " longshot-card" : "") + '">' +
       '<div class="card-top">' +
         '<div>' +
           '<div class="matchup-title">' + esc(e.matchup) + "</div>" +
           '<div class="tip-time">' + esc(fmtTip(e.start_ct)) + " · " + esc(e.market_label) + "</div>" +
         "</div>" +
         '<div class="badges">' +
+          '<span class="badge badge-win">' + winPctText(e) + " Win</span>" +
           '<span class="badge badge-ev">+' + Number(e.ev_pct).toFixed(1) + "% EV</span>" +
-          '<span class="badge badge-conf">' + esc(e.confidence) + "</span>" +
+          (opts.longshot ? '<span class="badge badge-long">🚀 Longshot</span>' : '<span class="badge badge-conf">' + esc(e.confidence) + "</span>") +
         "</div>" +
       "</div>" +
       '<div class="pick-row">' +
@@ -247,7 +288,7 @@ function renderEdgeCard(e) {
           '<div class="venue-price">' + esc(e.price_display) + "</div>" +
         "</div>" +
       "</div>" +
-      '<p class="why-text">' + esc(e.why) + "</p>" +
+      '<p class="why-text">' + esc(whyText(e)) + "</p>" +
       '<div class="card-foot">' +
         '<div class="badges">' + tmBadge + agreeBadge + liveBadge + "</div>" +
         '<button class="btn-expand" data-open-game="' + esc(e.game_id) + '">See Full Breakdown →</button>' +
@@ -278,9 +319,9 @@ function renderTopTab(d) {
             '<div class="badges" style="margin-bottom:10px">' +
               '<span class="badge badge-ev">+' + Number(ml.ev_pct).toFixed(1) + "% EV</span>" +
               '<span class="badge badge-agree">Model Fair: ' + esc(fairDisp) + "</span>" +
-              '<span class="badge badge-mkt">Win Prob: ' + Math.round(ml.win_prob * 100) + "%</span>" +
+              '<span class="badge badge-win">' + winPctText(ml) + " Win</span>" +
             "</div>" +
-            '<p class="ml-thesis">' + esc(ml.thesis) + "</p>" +
+            '<p class="ml-thesis">' + esc(whyText(ml, ml.thesis)) + "</p>" +
             '<button class="btn-expand" data-open-game="' + esc(ml.game_id) + '">See Full KenPom + Torvik + Books Breakdown →</button>' +
           "</div>" +
           '<div class="ml-factors">' +
@@ -305,8 +346,13 @@ function renderTopTab(d) {
     html += '<button class="pill' + (state.topFilter === k ? " active" : "") + '" data-top-filter="' + k + '">' + lbl + "</button>";
   }
   html += "</div></div>";
+  html +=
+    '<div class="tab-intro">' +
+      '<div class="tab-intro-title">Sorted by confidence · highest win probability first</div>' +
+      '<div class="tab-intro-sub">Playable +EV bets only (odds between −250 and +250, model win chance 35%+). Undervalued underdogs at +250 or longer live in the 🚀 Longshots tab.</div>' +
+    "</div>";
 
-  let items = d.edges.filter(isUpcoming);
+  let items = d.edges.filter(isUpcoming).filter(isPlayableTopPick);
   if (state.topFilter === "spread") items = items.filter((e) => e.market === "full_spread");
   else if (state.topFilter === "total") items = items.filter((e) => e.market === "full_total");
   else if (state.topFilter === "ml") items = items.filter((e) => e.market === "full_ml");
@@ -314,9 +360,34 @@ function renderTopTab(d) {
   else if (state.topFilter === "tm") items = items.filter((e) => e.is_trading_market);
 
   if (!items.length) {
-    html += '<div class="empty-state">No picks match this filter right now. Try toggling off "Upcoming Only" or switching dates.</div>';
+    html += '<div class="empty-state">No playable picks match this filter right now. Try toggling off "Upcoming Only" or switching dates.</div>';
   } else {
-    html += '<div class="cards-grid">' + items.slice(0, 60).map(renderEdgeCard).join("") + "</div>";
+    items = items.slice().sort(byConfidence);
+    html += '<div class="cards-grid">' + items.slice(0, 60).map((e) => renderEdgeCard(e)).join("") + "</div>";
+  }
+  el.innerHTML = html;
+}
+
+function longshotPool(d) {
+  return d.edges
+    .filter(isUpcoming)
+    .filter((e) => isLongshotOdds(e) && Number(e.ev_pct) > 0)
+    .sort(byEv);
+}
+
+function renderLongshotsTab(d) {
+  const el = $("#tab-longshots");
+  if (!el) return;
+  const items = longshotPool(d);
+  let html =
+    '<div class="tab-intro longshot-callout">' +
+      '<div class="tab-intro-title">🚀 Undervalued longshots · +250 or longer, sorted by +EV%</div>' +
+      '<div class="tab-intro-sub">High-payout underdogs our model rates higher than the market. Low win rate, high upside — bet small fractions only, and expect to lose most of them.</div>' +
+    "</div>";
+  if (!items.length) {
+    html += '<div class="empty-state">No undervalued longshots (+250 or longer with positive EV) right now. Check back after the next refresh.</div>';
+  } else {
+    html += '<div class="cards-grid">' + items.map((e) => renderEdgeCard(e, { longshot: true })).join("") + "</div>";
   }
   el.innerHTML = html;
 }
@@ -944,10 +1015,10 @@ function samePick(a, b) {
 
 function bankrollPlays(d) {
   const ml = d.mortal_lock && isUpcoming(d.mortal_lock) ? d.mortal_lock : null;
-  const ranked = d.edges.filter((e) => isUpcoming(e) && e.status === "scheduled");
+  const ranked = d.edges.filter((e) => isUpcoming(e) && e.status === "scheduled" && isPlayableTopPick(e)).sort(byConfidence);
   const seen = new Set();
   const plays = [];
-  if (ml && !(ml.price > 400)) {
+  if (ml && !isLongshotOdds(ml) && !(amerOdds(ml) != null && amerOdds(ml) < HEAVY_CHALK_ODDS)) {
     plays.push(Object.assign({}, ml, { is_mortal_lock: true }));
     seen.add(ml.game_id + "|" + ml.market);
   }
@@ -955,7 +1026,7 @@ function bankrollPlays(d) {
     if (plays.length >= 10) break;
     const key = e.game_id + "|" + e.market;
     if (seen.has(key)) continue;
-    if (e.price != null && e.price > 400) continue;
+    if (!isPlayableTopPick(e)) continue;
     seen.add(key);
     plays.push(Object.assign({}, e, { is_mortal_lock: !!(ml && samePick(e, ml)) }));
   }
@@ -1105,6 +1176,7 @@ function renderAll() {
   if (!d) return;
   renderStats(d);
   renderTopTab(d);
+  renderLongshotsTab(d);
   renderSlateTab(d);
   renderH1Tab(d);
   renderPropsTab(d);
