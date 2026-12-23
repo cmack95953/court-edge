@@ -55,8 +55,9 @@
 
       <div class="controls-bar">
         <div class="seg-toggle" id="dateToggle" role="group" aria-label="Slate date">
-          <button class="seg-btn active" data-date="20261222">Today · Dec 22</button>
-          <button class="seg-btn" data-date="20261223">Tomorrow · Dec 23</button>
+          <!-- Dates are filled in by app.js from the America/Chicago calendar (never hardcoded). -->
+          <button class="seg-btn active" data-slot="today">Today</button>
+          <button class="seg-btn" data-slot="tomorrow">Tomorrow</button>
         </div>
         <label class="switch-pill" title="Hide games that have already tipped off">
           <input type="checkbox" id="upcomingOnly" checked />
@@ -90,6 +91,9 @@
 
   <main class="container">
     <div id="loadingState" class="loading-box">Loading KenPom + Bart Torvik + Live Markets...</div>
+
+    <!-- Friendly notice for an empty or not-yet-published slate (filled by app.js) -->
+    <div id="slateNotice" class="empty-state slate-notice" hidden></div>
 
     <!-- TAB 1: TOP PICKS -->
     <section id="tab-top" class="tab-panel active"></section>

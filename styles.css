@@ -617,3 +617,6 @@ button.logout-link { background: none; border: 0; padding: 0; font: inherit; cur
 }
 .pl-pool { margin-top: 18px; display: flex; flex-direction: column; gap: 6px; }
 @media (max-width: 640px) { .pl-grid { grid-template-columns: 1fr; } }
+
+.slate-notice { margin-bottom: 16px; }
+.slate-notice .slate-notice-title { color: var(--text, #fff); font-weight: 700; font-size: 1rem; margin-bottom: 6px; }

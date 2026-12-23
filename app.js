@@ -130,7 +130,10 @@ document.addEventListener("click", (ev) => {
 queueMicrotask(ceInitGate);
 
 const state = {
-  date: "20261222",
+  date: null,
+  today: null,
+  tomorrow: null,
+  manifest: null,
   tab: "top",
   upcomingOnly: true,
   topFilter: "all",
@@ -147,6 +150,139 @@ const state = {
   riskStyle: "balanced",
   placed: {},
 };
+
+
+/* ---------- Slate dates: always derived from the America/Chicago calendar, never hardcoded ---------- */
+const CE_TZ = "America/Chicago";
+
+function ctYmd(offsetDays) {
+  // Calendar date in Central Time, shifted by whole days (DST-safe: shift on a UTC-noon anchor).
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: CE_TZ, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+  const get = (t) => Number(parts.find((p) => p.type === t).value);
+  const anchor = new Date(Date.UTC(get("year"), get("month") - 1, get("day") + (offsetDays || 0), 12));
+  return String(anchor.getUTCFullYear()) + String(anchor.getUTCMonth() + 1).padStart(2, "0") + String(anchor.getUTCDate()).padStart(2, "0");
+}
+
+function ymdToIso(ymd) {
+  const s = String(ymd || "");
+  return s.length === 8 ? s.slice(0, 4) + "-" + s.slice(4, 6) + "-" + s.slice(6, 8) : s;
+}
+
+function shortDateLabel(ymd) {
+  const iso = ymdToIso(ymd);
+  const p = iso.split("-").map(Number);
+  if (p.length !== 3 || !p[0]) return "";
+  return new Date(Date.UTC(p[0], p[1] - 1, p[2], 12)).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+}
+
+function addDaysYmd(ymd, n) {
+  const p = ymdToIso(ymd).split("-").map(Number);
+  const a = new Date(Date.UTC(p[0], p[1] - 1, p[2] + n, 12));
+  return String(a.getUTCFullYear()) + String(a.getUTCMonth() + 1).padStart(2, "0") + String(a.getUTCDate()).padStart(2, "0");
+}
+
+async function loadManifest() {
+  try {
+    const res = await fetch("./data/manifest.json", { cache: "no-store" });
+    if (res.ok) state.manifest = await res.json();
+  } catch {
+    state.manifest = null;
+  }
+  return state.manifest;
+}
+
+function resolveSlateDates() {
+  let today = null;
+  try { today = ctYmd(0); } catch { today = null; }
+  const m = state.manifest;
+  // Fall back to the refresh manifest only if the browser can't compute the Central date.
+  if (!/^\d{8}$/.test(today || "") && m && /^\d{8}$/.test(String(m.today || ""))) today = String(m.today);
+  if (!/^\d{8}$/.test(today || "")) today = ctYmdFallback();
+  state.today = today;
+  state.tomorrow = addDaysYmd(today, 1);
+}
+
+function ctYmdFallback() {
+  const d = new Date();
+  return String(d.getFullYear()) + String(d.getMonth() + 1).padStart(2, "0") + String(d.getDate()).padStart(2, "0");
+}
+
+function applyDateButtons() {
+  const btns = $$("#dateToggle .seg-btn");
+  const slots = [
+    { date: state.today, label: "Today · " + shortDateLabel(state.today) },
+    { date: state.tomorrow, label: "Tomorrow · " + shortDateLabel(state.tomorrow) },
+  ];
+  btns.forEach((b, i) => {
+    if (!slots[i]) return;
+    b.dataset.date = slots[i].date;
+    b.textContent = slots[i].label;
+    b.classList.toggle("active", slots[i].date === state.date);
+  });
+}
+
+function emptySlate(date, unavailable) {
+  return {
+    date: ymdToIso(date),
+    generated_at: null,
+    counts: {},
+    mortal_lock: null,
+    edges: [],
+    props: [],
+    games: [],
+    arbitrage: { guaranteed: [], middles: [], line_gaps: [] },
+    _unavailable: !!unavailable,
+  };
+}
+
+function normalizeSlate(doc, date) {
+  if (!doc || typeof doc !== "object") return emptySlate(date, true);
+  const out = Object.assign(emptySlate(date, false), doc);
+  out.games = Array.isArray(doc.games) ? doc.games : [];
+  out.edges = Array.isArray(doc.edges) ? doc.edges : [];
+  out.props = Array.isArray(doc.props) ? doc.props : [];
+  const a = doc.arbitrage || {};
+  out.arbitrage = {
+    guaranteed: Array.isArray(a.guaranteed) ? a.guaranteed : [],
+    middles: Array.isArray(a.middles) ? a.middles : [],
+    line_gaps: Array.isArray(a.line_gaps) ? a.line_gaps : [],
+  };
+  if (!out.date) out.date = ymdToIso(date);
+  out._unavailable = false;
+  return out;
+}
+
+function renderSlateNotice(d) {
+  const el = $("#slateNotice");
+  if (!el) return;
+  const games = (d.games || []).length;
+  if (games > 0 && !d._unavailable) { el.hidden = true; el.innerHTML = ""; return; }
+  const label = fmtDateLabel(d.date) || d.date || "this date";
+  const picks = (d.edges || []).length;
+  let title, sub;
+  if (d._unavailable) {
+    title = "No slate published yet for " + label;
+    sub = "Data for this date hasn't been refreshed yet. Check back after the next refresh.";
+  } else {
+    title = "No D-I games scheduled for " + label;
+    sub = picks ? "" : "No qualifying picks for this date. Try the other date above.";
+  }
+  el.hidden = false;
+  el.innerHTML = '<div class="slate-notice-title">🏀 ' + esc(title) + "</div>" + (sub ? "<div>" + esc(sub) + "</div>" : "");
+}
+
+// If the page is left open past midnight Central, roll the Today / Tomorrow buttons forward.
+function checkDateRollover() {
+  if (!state.today) return;
+  let now;
+  try { now = ctYmd(0); } catch { return; }
+  if (now === state.today) return;
+  const wasToday = state.date === state.today;
+  resolveSlateDates();
+  if (wasToday || (state.date !== state.today && state.date !== state.tomorrow)) state.date = state.today;
+  applyDateButtons();
+  loadDate(state.date).catch(() => {});
+}
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -203,9 +339,13 @@ function isUpcoming(item) {
 async function loadDate(date) {
   $("#loadingState").style.display = "block";
   if (!state.cache[date]) {
-    const res = await fetch("./data/edges_" + date + ".json", { cache: "no-store" });
-    if (!res.ok) throw new Error("Failed to load slate " + date);
-    state.cache[date] = await res.json();
+    try {
+      const res = await fetch("./data/edges_" + date + ".json", { cache: "no-store" });
+      // A missing slate file (e.g. a holiday with no refresh yet) shows a friendly empty state, not an error.
+      state.cache[date] = res.ok ? normalizeSlate(await res.json(), date) : emptySlate(date, true);
+    } catch {
+      state.cache[date] = emptySlate(date, true);
+    }
   }
   $("#loadingState").style.display = "none";
   renderAll();
@@ -1643,6 +1783,7 @@ function renderParlaysTab(d) {
 function renderAll() {
   const d = curData();
   if (!d) return;
+  renderSlateNotice(d);
   renderStats(d);
   renderTopTab(d);
   renderLongshotsTab(d);
@@ -1659,6 +1800,7 @@ function renderAll() {
 document.addEventListener("click", (ev) => {
   const t = ev.target;
   if (t.matches("[data-date]")) {
+    if (!t.dataset.date) return;
     $$("#dateToggle .seg-btn").forEach((b) => b.classList.remove("active"));
     t.classList.add("active");
     state.date = t.dataset.date;
@@ -1774,7 +1916,15 @@ function startApp() {
   state.riskStyle = lsGet("ce_risk", "balanced");
   state.placed = lsGet("ce_placed", {}) || {};
   loadHistory().then(() => renderRecordTab());
-  loadDate(state.date).catch((err) => {
+  loadManifest().catch(() => null).then(() => {
+    resolveSlateDates();
+    state.date = state.today;
+    applyDateButtons();
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) checkDateRollover(); });
+    setInterval(checkDateRollover, 5 * 60 * 1000);
+    return loadDate(state.date);
+  }).catch((err) => {
+    $("#loadingState").style.display = "block";
     $("#loadingState").textContent = "Error loading slate data: " + err.message;
   });
 }
