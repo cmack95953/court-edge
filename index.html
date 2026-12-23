@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en" class="ce-locked">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>COURT EDGE // CBB Analytics & Arbitrage</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+
+  <!-- Client-side passcode gate (GitHub Pages has no server) -->
+  <div id="gate" class="gate" role="dialog" aria-modal="true" aria-labelledby="gateTitle">
+    <div class="gate-box">
+      <div class="gate-logo" aria-hidden="true">
+        <svg viewBox="0 0 32 32" width="28" height="28" fill="none"><circle cx="16" cy="16" r="14" stroke="#FF6B1A" stroke-width="2.2"/><path d="M16 2v28M2 16h28M6 6c5 4 5 16 0 20M26 6c-5 4-5 16 0 20" stroke="#FF6B1A" stroke-width="1.6"/></svg>
+      </div>
+      <h1 id="gateTitle" class="gate-title">COURT<span>EDGE</span></h1>
+      <p class="gate-sub">KenPom + Bart Torvik + Live Books &amp; Arbitrage</p>
+      <div id="gateErr" class="gate-err" role="alert" hidden>Incorrect passcode. Try again.</div>
+      <form id="gateForm" autocomplete="off">
+        <input id="gateInput" type="password" name="passcode" placeholder="Enter Passcode" autocomplete="current-password" aria-label="Passcode" required />
+        <button type="submit" id="gateBtn">Unlock Dashboard</button>
+      </form>
+      <div class="gate-note">Stays unlocked on this device for 30 days</div>
+    </div>
+  </div>
+  <!-- Subtle futuristic court-line background -->
+  <svg class="court-bg" viewBox="0 0 1200 700" preserveAspectRatio="xMidYMin slice" aria-hidden="true">
+    <g fill="none" stroke="rgba(255,107,26,0.08)" stroke-width="1.5">
+      <circle cx="600" cy="0" r="180" />
+      <circle cx="600" cy="0" r="70" />
+      <line x1="0" y1="0" x2="1200" y2="0" />
+      <path d="M 180 0 L 180 140 A 420 420 0 0 0 1020 140 L 1020 0" stroke="rgba(0,229,255,0.07)" />
+      <rect x="440" y="0" width="320" height="240" stroke="rgba(255,107,26,0.06)" />
+    </g>
+  </svg>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="24" height="24" fill="none">
+            <circle cx="16" cy="16" r="14" stroke="#FF6B1A" stroke-width="2.2"/>
+            <path d="M16 2v28M2 16h28M6 6c5 4 5 16 0 20M26 6c-5 4-5 16 0 20" stroke="#FF6B1A" stroke-width="1.6"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">COURT<span>EDGE</span></div>
+          <div class="brand-sub">KenPom + Torvik + Live Books + Polymarket &amp; Kalshi</div>
+        </div>
+      </div>
+
+      <div class="controls-bar">
+        <div class="seg-toggle" id="dateToggle" role="group" aria-label="Slate date">
+          <button class="seg-btn active" data-date="20261222">Today · Dec 22</button>
+          <button class="seg-btn" data-date="20261223">Tomorrow · Dec 23</button>
+        </div>
+        <label class="switch-pill" title="Hide games that have already tipped off">
+          <input type="checkbox" id="upcomingOnly" checked />
+          <span class="switch-track"></span>
+          <span class="switch-label">Upcoming Only</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="stats-strip" id="statsStrip">
+      <div class="stat-chip"><span class="stat-k">Games</span><span class="stat-v" id="stGames">—</span></div>
+      <div class="stat-chip"><span class="stat-k">Edge Picks</span><span class="stat-v accent-green" id="stEdges">—</span></div>
+      <div class="stat-chip"><span class="stat-k">Trading Mkt Best</span><span class="stat-v accent-cyan" id="stTM">—</span></div>
+      <div class="stat-chip"><span class="stat-k">Player Props</span><span class="stat-v" id="stProps">—</span></div>
+      <div class="stat-chip"><span class="stat-k">Guaranteed Arbs</span><span class="stat-v accent-orange" id="stArbs">—</span></div>
+      <div class="stat-chip hide-sm"><span class="stat-k">Updated</span><span class="stat-v mono" id="stUpdated">—</span></div>
+    </div>
+
+    <nav class="tabs" id="mainTabs" role="tablist">
+      <button class="tab active" data-tab="top">🔥 Top Picks</button>
+      <button class="tab" data-tab="slate">🏀 Full Slate</button>
+      <button class="tab" data-tab="h1">⏱ 1st Half</button>
+      <button class="tab" data-tab="props">🎯 Player Props</button>
+      <button class="tab" data-tab="arb">⚡ Arbitrage</button>
+      <button class="tab" data-tab="record">📈 Record</button>
+      <button class="tab" data-tab="bankroll">💰 Bankroll</button>
+    </nav>
+  </header>
+
+  <main class="container">
+    <div id="loadingState" class="loading-box">Loading KenPom + Bart Torvik + Live Markets...</div>
+
+    <!-- TAB 1: TOP PICKS -->
+    <section id="tab-top" class="tab-panel active"></section>
+
+    <!-- TAB 2: FULL SLATE -->
+    <section id="tab-slate" class="tab-panel"></section>
+
+    <!-- TAB 3: 1ST HALF -->
+    <section id="tab-h1" class="tab-panel"></section>
+
+    <!-- TAB 4: PLAYER PROPS -->
+    <section id="tab-props" class="tab-panel"></section>
+
+    <!-- TAB 5: ARBITRAGE -->
+    <section id="tab-arb" class="tab-panel"></section>
+
+    <!-- TAB 6: TRACK RECORD -->
+    <section id="tab-record" class="tab-panel"></section>
+
+    <!-- TAB 7: BANKROLL -->
+    <section id="tab-bankroll" class="tab-panel"></section>
+  </main>
+
+  <!-- Progressive Disclosure Breakdown Drawer -->
+  <div id="drawerOverlay" class="drawer-overlay" aria-hidden="true">
+    <div class="drawer" role="dialog" aria-modal="true">
+      <div class="drawer-head">
+        <div>
+          <div class="drawer-kicker" id="drawerMeta">MATCHUP BREAKDOWN</div>
+          <h2 class="drawer-title" id="drawerTitle">Away @ Home</h2>
+        </div>
+        <button class="icon-close" id="closeDrawer" aria-label="Close breakdown">✕</button>
+      </div>
+      <div class="drawer-body" id="drawerBody"></div>
+    </div>
+  </div>
+
+  <footer class="footer">
+    <span>COURT EDGE · Private Analytics &amp; Line Shopping Dashboard</span>
+    <button type="button" id="lockSession" class="logout-link">Lock Session</button>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
