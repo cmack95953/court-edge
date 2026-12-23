@@ -1341,12 +1341,312 @@ function bkPickKey(p) {
   return state.date + "|" + p.game_id + "|" + p.market + "|" + p.side;
 }
 
+
+/* ===================== 🎟️ Parlays =====================
+   Builds up to 3 balanced sportsbook parlays from the slate's +EV edges.
+   Leg rules: upcoming, American odds strictly between -190 and +160, EV > 0, model win prob >= 45%,
+   real US sportsbooks only (no Polymarket / Kalshi), max one leg per game. */
+const PARLAY_BOOKS = ["DraftKings", "FanDuel", "BetMGM", "Caesars", "BetRivers", "bet365", "Hard Rock", "Fanatics"];
+const PARLAY_MIN_ODDS = -190;
+const PARLAY_MAX_ODDS = 160;
+const PARLAY_MIN_WP = 0.45;
+const PTS_PROB = { spread: 0.030, total: 0.025 };
+
+function pDec(price) {
+  const p = Number(price);
+  if (!p) return null;
+  return p > 0 ? 1 + p / 100 : 1 + 100 / Math.abs(p);
+}
+function pAmer(dec) {
+  if (!dec || dec <= 1) return null;
+  return dec >= 2 ? Math.round((dec - 1) * 100) : Math.round(-100 / (dec - 1));
+}
+function pAmerText(a) {
+  if (a == null) return "—";
+  return (a > 0 ? "+" : "") + a;
+}
+function pFmtLine(market, side, line, teamName) {
+  if (market.endsWith("total")) return (side === "over" ? "Over " : "Under ") + Number(line).toFixed(1) + (market.startsWith("h1_") ? " (1H)" : "");
+  if (market.endsWith("spread")) {
+    const n = Number(line);
+    return teamName + " " + (n > 0 ? "+" : "") + n + (market.startsWith("h1_") ? " (1H)" : "");
+  }
+  return teamName + " ML" + (market.startsWith("h1_") ? " (1H)" : "");
+}
+
+// Sportsbook quotes for the same market + side as an edge: [{book, line, price}]
+function sportsbookQuotes(g, e) {
+  const per = String(e.period) === "first_half" || String(e.market).startsWith("h1_") ? "first_half" : "full_game";
+  const books = ((g.odds || {})[per] || {}).books || {};
+  const out = [];
+  for (const b of PARLAY_BOOKS) {
+    const v = books[b];
+    if (!v) continue;
+    if (e.market.endsWith("spread")) {
+      const sp = v.spread;
+      if (sp && sp[e.side] != null && sp[e.side + "_price"] != null) out.push({ book: b, line: Number(sp[e.side]), price: Number(sp[e.side + "_price"]) });
+    } else if (e.market.endsWith("total")) {
+      const to = v.total;
+      if (to && to.line != null && to[e.side + "_price"] != null) out.push({ book: b, line: Number(to.line), price: Number(to[e.side + "_price"]) });
+    } else if (e.market.endsWith("ml")) {
+      const ml = v.moneyline;
+      if (ml && ml[e.side] != null) out.push({ book: b, line: null, price: Number(ml[e.side]) });
+    }
+  }
+  return out;
+}
+
+// Win probability of the edge's side at a sportsbook line (adjusted from the edge's own line when the number differs)
+function wpAtLine(e, line) {
+  const wp = Number(e.win_prob) || 0;
+  if (e.line == null || line == null) return wp;
+  const edgeLine = Number(e.line);
+  let better;
+  if (e.market.endsWith("spread")) better = Number(line) - edgeLine;            // more points for our side = better
+  else if (e.market.endsWith("total")) better = e.side === "over" ? edgeLine - Number(line) : Number(line) - edgeLine;
+  else return wp;
+  const k = e.market.endsWith("spread") ? PTS_PROB.spread : PTS_PROB.total;
+  return Math.max(0.01, Math.min(0.99, wp + better * k));
+}
+
+function lineIsAcceptable(e, line) {
+  if (e.line == null || line == null) return true;
+  const edgeLine = Number(e.line);
+  // allow the same number or a better one; allow up to 0.5 pt worse
+  let diff;
+  if (e.market.endsWith("spread")) diff = Number(line) - edgeLine;
+  else if (e.market.endsWith("total")) diff = e.side === "over" ? edgeLine - Number(line) : Number(line) - edgeLine;
+  else return true;
+  return diff >= -0.5;
+}
+
+function parlayCandidates(d) {
+  const games = {};
+  for (const g of d.games || []) games[g.game_id] = g;
+  const bySource = {};
+  for (const e of d.edges || []) {
+    if (!isUpcoming(e) || e.status !== "scheduled") continue;
+    const g = games[e.game_id];
+    if (!g) continue;
+    let quotes = sportsbookQuotes(g, e).filter((q) => q.price > PARLAY_MIN_ODDS && q.price < PARLAY_MAX_ODDS && lineIsAcceptable(e, q.line));
+    if (!quotes.length) continue;
+    // Prefer quotes at the edge's own number or better; only fall back to a 0.5-pt worse number if nothing else exists
+    const sameOrBetter = quotes.filter((q) => wpAtLine(e, q.line) >= (Number(e.win_prob) || 0) - 1e-9);
+    if (sameOrBetter.length) quotes = sameOrBetter;
+    // best sportsbook price (by decimal payout)
+    quotes.sort((a, b) => pDec(b.price) - pDec(a.price));
+    const best = quotes[0];
+    const wp = wpAtLine(e, best.line);
+    const dec = pDec(best.price);
+    const ev = (wp * dec - 1) * 100;
+    if (wp < PARLAY_MIN_WP || ev <= 0) continue;
+    const teamName = e.side === "home" ? g.home.name : e.side === "away" ? g.away.name : "";
+    const offers = {};
+    for (const q of quotes) {
+      const wq = wpAtLine(e, q.line);
+      if (wq < PARLAY_MIN_WP || wq * pDec(q.price) - 1 <= 0) continue;
+      if (!offers[q.book] || pDec(q.price) > pDec(offers[q.book].price)) offers[q.book] = { book: q.book, line: q.line, price: q.price, dec: pDec(q.price), wp: wq };
+    }
+    const leg = {
+      game_id: e.game_id,
+      matchup: e.matchup,
+      start_ct: e.start_ct,
+      market: e.market,
+      side: e.side,
+      label: pFmtLine(e.market, e.side, best.line, teamName),
+      book: best.book,
+      line: best.line,
+      price: best.price,
+      dec,
+      wp,
+      ev,
+      offers,
+      source_book: e.book,
+      market_tags: e.market_tags || [],
+    };
+    const key = e.game_id + "|" + e.market + "|" + e.side;
+    if (!bySource[key] || leg.wp > bySource[key].wp) bySource[key] = leg;
+  }
+  // one leg per game: highest win probability, then EV
+  const byGame = {};
+  for (const leg of Object.values(bySource)) {
+    const cur = byGame[leg.game_id];
+    if (!cur || leg.wp > cur.wp + 1e-9 || (Math.abs(leg.wp - cur.wp) < 1e-9 && leg.ev > cur.ev)) byGame[leg.game_id] = leg;
+  }
+  return Object.values(byGame).sort((a, b) => b.wp - a.wp || b.ev - a.ev);
+}
+
+function combos(arr, k) {
+  const out = [];
+  const rec = (start, acc) => {
+    if (acc.length === k) { out.push(acc.slice()); return; }
+    for (let i = start; i < arr.length; i++) { acc.push(arr[i]); rec(i + 1, acc); acc.pop(); }
+  };
+  rec(0, []);
+  return out;
+}
+
+function evalCombo(legs) {
+  const dec = legs.reduce((s, l) => s * l.dec, 1);
+  const wp = legs.reduce((s, l) => s * l.wp, 1);
+  return { legs, dec, wp, ev: (wp * dec - 1) * 100 };
+}
+
+// Pick the combo with the highest combined win probability among those whose multiplier is in range;
+// if none are in range, take the one closest to the range (then highest win probability).
+function pickCombo(cands, k, lo, hi) {
+  if (cands.length < k) return null;
+  const all = combos(cands, k).map(evalCombo);
+  const inRange = all.filter((c) => c.dec >= lo && c.dec <= hi);
+  if (inRange.length) {
+    inRange.sort((a, b) => b.wp - a.wp || b.ev - a.ev);
+    return Object.assign(inRange[0], { in_range: true });
+  }
+  const dist = (c) => (c.dec < lo ? lo - c.dec : c.dec - hi);
+  all.sort((a, b) => dist(a) - dist(b) || b.wp - a.wp);
+  return Object.assign(all[0], { in_range: false });
+}
+
+// If every leg is offered by one sportsbook, price the parlay at the best common book.
+function commonBookPricing(legs) {
+  let common = PARLAY_BOOKS.filter((b) => legs.every((l) => l.offers[b]));
+  if (!common.length) return null;
+  let best = null;
+  for (const b of common) {
+    const dec = legs.reduce((s, l) => s * l.offers[b].dec, 1);
+    if (!best || dec > best.dec) best = { book: b, dec };
+  }
+  return best;
+}
+
+function parlayStake(c, bankroll) {
+  const rs = RISK_STYLES[state.riskStyle] || RISK_STYLES.balanced;
+  const b = c.dec - 1;
+  const kelly = b > 0 ? (c.wp * c.dec - 1) / b : 0;
+  // quarter-Kelly on the parlay, expressed in units (1u = risk-style base %), capped at 0.25u–0.5u
+  let units = Math.max(0, kelly) * 0.25 / rs.base;
+  units = Math.max(0.25, Math.min(0.5, units));
+  units = Math.round(units * 4) / 4;
+  const stake = Math.round(bankroll * rs.base * units * 100) / 100;
+  return { units, stake, win: Math.round(stake * (c.dec - 1) * 100) / 100, payout: Math.round(stake * c.dec * 100) / 100 };
+}
+
+function buildParlays(d) {
+  const cands = parlayCandidates(d);
+  const tiers = [
+    { key: "featured", n: 3, lo: 5.0, hi: 7.5, badge: "🔥 Featured", title: "Sweet Spot 3-Leg Parlay", sub: "Best balance of win chance and payout (~5x–7.5x)" },
+    { key: "safe", n: 2, lo: 2.8, hi: 4.0, badge: "🔒 High-Confidence", title: "High-Confidence 2-Leg Parlay", sub: "Best shot to cash (~2.8x–4x)" },
+    { key: "booster", n: 4, lo: 9.0, hi: 15.0, badge: "🚀 Payout Booster", title: "Payout Booster 4-Leg Parlay", sub: "Bigger payout (~9x–15x), every leg still realistic & +EV" },
+  ];
+  const out = [];
+  for (const t of tiers) {
+    const c = pickCombo(cands, t.n, t.lo, t.hi);
+    if (c) out.push(Object.assign({ tier: t }, c));
+  }
+  return { cands, parlays: out };
+}
+
+function otherDate() {
+  const btns = $$("#dateToggle .seg-btn");
+  const other = btns.find((b) => b.dataset.date !== state.date);
+  return other ? { date: other.dataset.date, label: other.textContent.trim() } : null;
+}
+
+function renderParlayCard(p, bankroll) {
+  const common = commonBookPricing(p.legs);
+  const dec = common ? common.dec : p.dec;
+  const amer = pAmer(dec);
+  const ev = (p.wp * dec - 1) * 100;
+  const st = parlayStake({ dec, wp: p.wp }, bankroll);
+  const legsHtml = p.legs.map((l) => {
+    const shown = common ? l.offers[common.book] : l;
+    const lbl = common && shown.line !== l.line ? pFmtLine(l.market, l.side, shown.line, l.side === "home" ? l.matchup.split(" @ ")[1] : l.matchup.split(" @ ")[0]) : l.label;
+    const tags = (l.market_tags || []).map((t) => '<span class="badge ' + (/Against|Injury Watch/.test(t) ? "badge-warn" : /Injury News/.test(t) ? "badge-injury" : /Sharp Money/.test(t) ? "badge-sharp" : "badge-steam") + '">' + esc(t) + "</span>").join("");
+    return (
+      '<button type="button" class="pl-leg" data-open-game="' + esc(l.game_id) + '" title="See full breakdown">' +
+        '<div class="pl-leg-main">' +
+          '<div class="pl-leg-pick">' + esc(lbl) + ' <span class="mono pl-leg-odds">' + pAmerText(shown.price) + "</span></div>" +
+          '<div class="pl-leg-meta">' + esc(l.matchup) + " · " + esc(fmtTip(l.start_ct)) + " · " + esc(common ? common.book : l.book) + "</div>" +
+          (tags ? '<div class="badges pl-leg-tags">' + tags + "</div>" : "") +
+        "</div>" +
+        '<div class="pl-leg-stats">' +
+          '<span class="badge badge-win">' + Math.round(l.wp * 100) + "% Win</span>" +
+          '<span class="badge badge-ev">+' + Number(shown.wp != null ? (shown.wp * shown.dec - 1) * 100 : l.ev).toFixed(1) + "% EV</span>" +
+          '<span class="pl-leg-arrow">›</span>' +
+        "</div>" +
+      "</button>"
+    );
+  }).join("");
+  return (
+    '<article class="pl-card pl-' + p.tier.key + '">' +
+      '<div class="pl-head">' +
+        '<div><div class="pl-tier">' + p.tier.badge + '</div><div class="pl-title">' + esc(p.tier.title) + '</div><div class="pl-sub">' + esc(p.tier.sub) + "</div></div>" +
+        '<div class="pl-odds"><div class="pl-amer mono">' + pAmerText(amer) + '</div><div class="pl-mult mono">' + dec.toFixed(2) + "x</div></div>" +
+      "</div>" +
+      '<div class="badges pl-pills">' +
+        '<span class="badge badge-win">' + (p.wp * 100).toFixed(1) + "% Combined Win</span>" +
+        '<span class="badge ' + (ev > 0 ? "badge-ev" : "badge-conf") + '">' + (ev > 0 ? "+" : "") + ev.toFixed(1) + "% EV</span>" +
+        (common ? '<span class="badge badge-book">📍 Place on ' + esc(common.book) + "</span>" : '<span class="badge badge-mkt">Legs span books</span>') +
+      "</div>" +
+      '<div class="pl-legs">' + legsHtml + "</div>" +
+      '<div class="pl-stake">' +
+        '<div><span class="pl-stake-k">Suggested stake</span> <span class="mono">' + st.units.toFixed(2) + "u</span></div>" +
+        '<div class="pl-stake-v">Bet <span class="mono">' + fmtMoney(st.stake, 2) + '</span> → Win <span class="mono pos">' + fmtMoney(st.win, 2) + "</span></div>" +
+      "</div>" +
+      (common ? "" : '<div class="pl-note">No single sportsbook offers every leg at these numbers, so combined odds use each leg\'s best sportsbook price. Actual parlay odds depend on the book you use.</div>') +
+      (!p.in_range ? '<div class="pl-note">Closest available multiplier to the target range for this slate.</div>' : "") +
+    "</article>"
+  );
+}
+
+function renderParlaysTab(d) {
+  const el = $("#tab-parlays");
+  if (!el || !d) return;
+  const bankroll = Math.max(10, Number(state.bankrollAmt) || Number(lsGet("ce_bankroll", 1000)) || 1000);
+  const { cands, parlays } = buildParlays(d);
+  let html =
+    '<div class="tab-intro parlay-intro">' +
+      '<div class="tab-intro-title">🎟️ Smart parlays · best chance to win with a real multiplier</div>' +
+      '<div class="tab-intro-sub">Only realistic +EV sportsbook legs (odds between −190 and +160, model win chance 45%+), one leg per game. No heavy-chalk filler. Tap any leg for its full breakdown.</div>' +
+    "</div>";
+
+  if (cands.length < 2) {
+    const od = otherDate();
+    const isToday = $$("#dateToggle .seg-btn").findIndex((b) => b.dataset.date === state.date) === 0;
+    html +=
+      '<div class="pl-empty">' +
+        '<div class="pl-empty-title">' + (cands.length === 0 ? "No qualifying parlay legs" : "Only 1 qualifying parlay leg") + " left for " + esc(fmtDateLabel(d.date)) + "</div>" +
+        '<div class="pl-empty-sub">A parlay needs at least 2 upcoming games with a playable +EV sportsbook leg' + (state.upcomingOnly ? "" : "") + ". " +
+          (isToday ? "Most of today's games have already tipped." : "") + "</div>" +
+        (od && isToday ? '<button type="button" class="pl-switch-btn" data-parlay-date="' + esc(od.date) + '">View Tomorrow\'s Parlays →</button>' : "") +
+        (od && !isToday ? '<button type="button" class="pl-switch-btn" data-parlay-date="' + esc(od.date) + '">View Today\'s Parlays →</button>' : "") +
+      "</div>";
+  }
+  if (parlays.length) {
+    html += '<div class="pl-grid">' + parlays.map((p) => renderParlayCard(p, bankroll)).join("") + "</div>";
+  } else if (cands.length >= 2) {
+    html += '<div class="empty-state">Not enough distinct qualifying games to build a parlay.</div>';
+  }
+  if (cands.length) {
+    html +=
+      '<div class="pl-pool"><div class="mm-sub">Qualifying legs on this slate (' + cands.length + ')</div>' +
+      cands.map((l) => '<button type="button" class="pl-leg pl-pool-leg" data-open-game="' + esc(l.game_id) + '">' +
+        '<div class="pl-leg-main"><div class="pl-leg-pick">' + esc(l.label) + ' <span class="mono pl-leg-odds">' + pAmerText(l.price) + "</span></div>" +
+        '<div class="pl-leg-meta">' + esc(l.matchup) + " · " + esc(fmtTip(l.start_ct)) + " · " + esc(l.book) + "</div></div>" +
+        '<div class="pl-leg-stats"><span class="badge badge-win">' + Math.round(l.wp * 100) + '% Win</span><span class="badge badge-ev">+' + l.ev.toFixed(1) + "% EV</span></div></button>").join("") +
+      "</div>";
+  }
+  html += '<div class="rec-note">Parlay odds multiply, and so does variance. Suggested stakes are small (0.25u–0.5u) on a ' + fmtMoney(bankroll) + " bankroll. Bet responsibly.</div>";
+  el.innerHTML = html;
+}
+
 function renderAll() {
   const d = curData();
   if (!d) return;
   renderStats(d);
   renderTopTab(d);
   renderLongshotsTab(d);
+  renderParlaysTab(d);
   renderSlateTab(d);
   renderH1Tab(d);
   renderPropsTab(d);
@@ -1363,6 +1663,11 @@ document.addEventListener("click", (ev) => {
     t.classList.add("active");
     state.date = t.dataset.date;
     loadDate(state.date);
+    return;
+  }
+  if (t.matches("[data-parlay-date]")) {
+    const btn = $$("#dateToggle .seg-btn").find((b) => b.dataset.date === t.dataset.parlayDate);
+    if (btn) btn.click();
     return;
   }
   if (t.matches("[data-tab]")) {
