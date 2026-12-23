@@ -159,6 +159,17 @@ function esc(s) {
     .replace(/"/g, "&quot;");
 }
 
+function fmtUpdated(iso) {
+  try {
+    const d = new Date(iso);
+    const day = d.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "America/Chicago" });
+    const today = new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "America/Chicago" });
+    return (day === today ? "" : day + " · ") + fmtTip(iso);
+  } catch {
+    return fmtTip(iso);
+  }
+}
+
 function fmtTip(iso) {
   if (!iso) return "TBD";
   try {
@@ -216,7 +227,7 @@ function renderStats(d) {
   $("#stTM").textContent = edges.filter((e) => e.is_trading_market).length;
   $("#stProps").textContent = props.length;
   $("#stArbs").textContent = arbs.length;
-  $("#stUpdated").textContent = d.generated_at ? fmtTip(d.generated_at) : "—";
+  $("#stUpdated").textContent = d.generated_at ? fmtUpdated(d.generated_at) : "—";
 }
 
 /* ---------- Playable pool / longshot rules ----------
@@ -258,6 +269,14 @@ function whyText(e, text) {
   return t.replace(/giving them an? \d+(?:\.\d+)?% win probability/g, "giving them a " + winPctText(e) + " win probability");
 }
 
+function marketPills(e) {
+  const tags = (e && e.market_tags) || [];
+  return tags.map((t) => {
+    const cls = /Against|Injury Watch/.test(t) ? "badge-warn" : /Injury News/.test(t) ? "badge-injury" : /Sharp Money/.test(t) ? "badge-sharp" : "badge-steam";
+    return '<span class="badge ' + cls + '">' + esc(t) + "</span>";
+  }).join("");
+}
+
 function renderEdgeCard(e, opts) {
   opts = opts || {};
   const tmBadge = e.is_trading_market ? '<span class="badge badge-tm">Trading Mkt</span>' : "";
@@ -290,7 +309,7 @@ function renderEdgeCard(e, opts) {
       "</div>" +
       '<p class="why-text">' + esc(whyText(e)) + "</p>" +
       '<div class="card-foot">' +
-        '<div class="badges">' + tmBadge + agreeBadge + liveBadge + "</div>" +
+        '<div class="badges">' + tmBadge + agreeBadge + liveBadge + marketPills(e) + "</div>" +
         '<button class="btn-expand" data-open-game="' + esc(e.game_id) + '">See Full Breakdown →</button>' +
       "</div>" +
     "</article>"
@@ -320,6 +339,7 @@ function renderTopTab(d) {
               '<span class="badge badge-ev">+' + Number(ml.ev_pct).toFixed(1) + "% EV</span>" +
               '<span class="badge badge-agree">Model Fair: ' + esc(fairDisp) + "</span>" +
               '<span class="badge badge-win">' + winPctText(ml) + " Win</span>" +
+              marketPills(ml) +
             "</div>" +
             '<p class="ml-thesis">' + esc(whyText(ml, ml.thesis)) + "</p>" +
             '<button class="btn-expand" data-open-game="' + esc(ml.game_id) + '">See Full KenPom + Torvik + Books Breakdown →</button>' +
@@ -672,6 +692,116 @@ function compRow(label, aVal, hVal, lowerIsBetter) {
   );
 }
 
+
+/* ===================== Market & Line Movement ===================== */
+function fmtLineNum(v, signed) {
+  if (v == null || v === "") return "—";
+  const n = Number(v);
+  if (Number.isNaN(n)) return "—";
+  return signed ? (n > 0 ? "+" + n : String(n)) : String(n);
+}
+function moveArrow(delta, unit, towardLabelPos, towardLabelNeg) {
+  if (delta == null) return '<span class="mv-flat">—</span>';
+  const n = Number(delta);
+  if (Math.abs(n) < 0.01) return '<span class="mv-flat">no move</span>';
+  const who = n > 0 ? towardLabelPos : towardLabelNeg;
+  return '<span class="' + (Math.abs(n) >= (unit === "pp" ? 3 : unit === "total" ? 2.5 : 1.5) ? "mv-big" : "mv-small") + '">' +
+    (n > 0 ? "+" : "−") + Math.abs(n).toFixed(1) + (unit === "pp" ? " pp" : "") + (who ? " " + esc(who) : "") + "</span>";
+}
+function splitBar(label, sp) {
+  if (!sp || sp.tickets == null || sp.money == null) {
+    return '<div class="split-row"><span class="split-lbl">' + esc(label) + '</span><span class="split-na">No public split data</span></div>';
+  }
+  const t = Math.round(sp.tickets), m = Math.round(sp.money);
+  const gap = m - t;
+  const note = gap >= 10 && m >= 50 ? '<span class="split-note sharp">🦈 money > tickets</span>' : gap <= -10 && t >= 50 ? '<span class="split-note pub">public-heavy</span>' : "";
+  return '<div class="split-row"><span class="split-lbl">' + esc(label) + '</span>' +
+    '<span class="split-val"><span class="mono">' + t + '%</span> tickets · <span class="mono">' + m + '%</span> money</span>' + note + "</div>";
+}
+function renderMarketSection(d, g) {
+  const mk = g.market;
+  if (!mk || !mk.available) {
+    return '<div class="mkt-move"><h4>📈 Market &amp; Line Movement</h4><div class="mm-empty">Line-movement data not available for this game.</div></div>';
+  }
+  const fg = mk.full_game, h1 = mk.first_half;
+  const home = g.home.name, away = g.away.name;
+  let html = '<div class="mkt-move"><div class="mm-head"><h4>📈 Market &amp; Line Movement</h4>' +
+    (mk.late_window ? '<span class="badge badge-steam">Late window · ' + Math.max(0, mk.minutes_to_tip) + " min to tip</span>" : "") + "</div>";
+
+  const rows = [];
+  const addRows = (per, label) => {
+    if (!per || !per.open || !per.consensus) return;
+    const o = per.open, c = per.consensus, mv = per.movement || {};
+    if (o.spread_home != null || c.spread_home != null) {
+      rows.push("<tr><td>" + label + " Spread</td><td>" + esc(home) + " " + fmtLineNum(o.spread_home, true) + "</td><td>" + esc(home) + " " + fmtLineNum(c.spread_home, true) + "</td><td>" +
+        moveArrow(mv.spread_move_home != null ? -mv.spread_move_home : null, "pts", "→ " + home, "→ " + away) + "</td></tr>");
+    }
+    if (o.total != null || c.total != null) {
+      rows.push("<tr><td>" + label + " Total</td><td>" + fmtLineNum(o.total) + "</td><td>" + fmtLineNum(c.total) + "</td><td>" +
+        moveArrow(mv.total_move, "total", "↑ Over", "↓ Under") + "</td></tr>");
+    }
+    if (o.ml_home != null || c.ml_home != null) {
+      const f = (x) => (x == null ? "—" : (Number(x) > 0 ? "+" : "") + Math.round(Number(x)));
+      rows.push("<tr><td>" + label + " ML</td><td>" + esc(home) + " " + f(o.ml_home) + "</td><td>" + esc(home) + " " + f(c.ml_home) + "</td><td>" +
+        moveArrow(mv.ml_prob_move_home, "pp", "→ " + home, "→ " + away) + "</td></tr>");
+    }
+  };
+  addRows(fg, "FG");
+  addRows(h1, "1H");
+  if (rows.length) {
+    html += '<table class="odds-table mm-table"><thead><tr><th>Market</th><th>Open</th><th>Current consensus</th><th>Move</th></tr></thead><tbody>' + rows.join("") + "</tbody></table>";
+  } else {
+    html += '<div class="mm-empty">Open/consensus lines not posted for this game.</div>';
+  }
+
+  // Public betting splits (Action Network consensus)
+  const sp = fg && fg.splits;
+  if (sp) {
+    html += '<div class="mm-sub">Public betting splits <span>(Action Network' + (mk.num_bets ? " · " + Number(mk.num_bets).toLocaleString() + " bets tracked" : "") + ")</span></div>";
+    html += '<div class="split-list">' +
+      splitBar(home + " spread", sp.spread_home) +
+      splitBar(away + " spread", sp.spread_away) +
+      splitBar("Over", sp.over) +
+      splitBar("Under", sp.under) +
+      splitBar(home + " ML", sp.ml_home) +
+      splitBar(away + " ML", sp.ml_away) +
+      "</div>";
+  }
+
+  // Injuries
+  const inj = mk.injuries || {};
+  const injItems = [];
+  for (const sideKey of ["away", "home"]) {
+    for (const it of inj[sideKey] || []) {
+      injItems.push('<li><strong>' + esc(g[sideKey].name) + ":</strong> " + esc(it.player) + (it.position ? " (" + esc(it.position) + ")" : "") +
+        " — " + esc(it.status || "Listed") + (it.detail ? " · " + esc(it.detail) : "") + ' <span class="mm-src">' + esc(it.source || "") + "</span></li>");
+    }
+  }
+  html += '<div class="mm-sub">Injury report</div>';
+  if (injItems.length) {
+    html += '<ul class="mm-inj">' + injItems.join("") + "</ul>";
+  } else {
+    html += '<div class="mm-empty">No injuries listed for either team in the public RotoWire report.</div>';
+  }
+
+  // How the market adjusted our picks in this game
+  const picks = (d.edges || []).filter((e) => e.game_id === g.game_id && e.market_info);
+  if (picks.length) {
+    html += '<div class="mm-sub">How the market affected our picks</div><ul class="mm-adj">';
+    for (const e of picks) {
+      const mi = e.market_info;
+      const changed = mi.base_win_prob != null && Math.round(mi.base_win_prob * 100) !== Math.round(e.win_prob * 100);
+      html += "<li>" + marketPills(e) + " <strong>" + esc(e.pick_label) + "</strong>" +
+        (changed ? ' <span class="mono">(' + Math.round(mi.base_win_prob * 100) + "% → " + Math.round(e.win_prob * 100) + "%)</span>" : "") +
+        "<br>" + esc(mi.explanation || "") + "</li>";
+    }
+    html += "</ul>";
+  }
+  if (mk.signals_fetched_at) html += '<div class="mm-src-line">Market data as of ' + esc(fmtTip(mk.signals_fetched_at)) + "</div>";
+  html += "</div>";
+  return html;
+}
+
 function openDrawer(gameId) {
   const d = curData();
   const g = d.games.find((x) => x.game_id === gameId);
@@ -733,6 +863,9 @@ function openDrawer(gameId) {
         compRow("Last-5 Adj. Margin", a.last5_margin, h.last5_margin, false) +
       "</div>" +
     "</div>";
+
+  // Market & Line Movement (open -> consensus, public splits, injuries, model adjustment)
+  html += renderMarketSection(d, g);
 
   // Multi-Book + Polymarket/Kalshi Line Shopping Table
   const venueNames = Object.keys(books).sort((x, y) => {
@@ -883,6 +1016,32 @@ function scoreText(p) {
   return "";
 }
 
+function fmtClv(v) {
+  if (v == null || Number.isNaN(Number(v))) return "—";
+  const n = Number(v);
+  return (n > 0 ? "+" : n < 0 ? "−" : "") + Math.abs(n).toFixed(1) + "% CLV";
+}
+function clvPill(p) {
+  if (p.clv_final && p.clv_pct != null) {
+    const cls = p.clv_pct > 0 ? "clv-pos" : p.clv_pct < 0 ? "clv-neg" : "clv-flat";
+    return '<span class="clv-pill ' + cls + '" title="Closing consensus: ' + esc(p.closing_text || "") + '">' + fmtClv(p.clv_pct) + "</span>";
+  }
+  const snap = p.closing_snapshot;
+  if (snap && p.status === "pending") {
+    const imp = amerToImplied(p.price);
+    if (imp != null && snap.novig_prob != null) {
+      const v = (snap.novig_prob - imp) * 100;
+      return '<span class="clv-pill clv-track" title="Tracking: latest consensus ' + esc(snap.text || "") + ' vs locked price; becomes final CLV at tip-off">' + fmtClv(v).replace(" CLV", "") + " vs now</span>";
+    }
+  }
+  return "";
+}
+function amerToImplied(a) {
+  const n = Number(a);
+  if (!n) return null;
+  return n > 0 ? 100 / (n + 100) : -n / (-n + 100);
+}
+
 function renderRecCard(p) {
   const graded = ["win", "loss", "push"].includes(p.status);
   const units = p.status === "void" ? "0.00u" : graded ? fmtUnits(p.units_profit, true) : p.status === "live" ? "1.00u live" : "1.00u risk";
@@ -903,6 +1062,7 @@ function renderRecCard(p) {
       "</div>" +
       '<div class="rec-right">' +
         statusPill(p.status) +
+        clvPill(p) +
         (score ? '<div class="rec-score">' + score + "</div>" : "") +
         '<div class="rec-units' + ucls + '">' + units + "</div>" +
       "</div>" +
@@ -939,6 +1099,16 @@ function renderRecordTab() {
         '<div class="kpi-s">Flat 1u per pick at locked odds</div></div>' +
       '<div class="kpi"><div class="kpi-k">ROI</div><div class="kpi-v' + rcls + '">' + fmtPct(ov.roi_pct, true) + "</div>" +
         '<div class="kpi-s">Net units ÷ units risked</div></div>' +
+    "</div>";
+
+  const clv = h.clv || null;
+  const clvAvg = clv && clv.avg_clv_pct != null ? clv.avg_clv_pct : null;
+  html +=
+    '<div class="clv-strip">' +
+      '<div class="clv-item"><span class="kpi-k">Avg CLV</span><span class="clv-v ' + (clvAvg > 0 ? "pos" : clvAvg < 0 ? "neg" : "") + '">' + (clvAvg != null ? fmtClv(clvAvg) : "—") + "</span></div>" +
+      '<div class="clv-item"><span class="kpi-k">Beat Close</span><span class="clv-v">' + (clv && clv.beat_close_pct != null ? fmtPct(clv.beat_close_pct) : "—") + "</span></div>" +
+      '<div class="clv-note">' + (clv && clv.count ? clv.count + " pick" + (clv.count === 1 ? "" : "s") + " with a closing line" : "CLV tracking started Dec 22 · closing lines are captured at tip-off") +
+        (clv && clv.tracking_pre_tip ? " · " + clv.tracking_pre_tip + " tracking pre-tip" : "") + "</div>" +
     "</div>";
 
   const mkts = [
