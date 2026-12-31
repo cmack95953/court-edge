@@ -558,7 +558,7 @@ function renderSlateTab(d) {
   const games = d.games.filter((g) => {
     if (!isUpcoming(g)) return false;
     if (!q) return true;
-    return (g.away.name || "").toLowerCase().includes(q) || (g.home.name || "").toLowerCase().includes(q);
+    return (g.away.name || "").toLowerCase().includes(q) || (g.home.name || "").toLowerCase().includes(q) || ((g.away.odds_name || "") + " " + (g.home.odds_name || "")).toLowerCase().includes(q);
   });
 
   let html =
@@ -589,10 +589,12 @@ function renderSlateTab(d) {
           '<div class="card-top">' +
             '<div>' +
               '<div class="matchup-title">' + esc(kpA) + " " + esc(g.away.name) + " @ " + esc(kpH) + " " + esc(g.home.name) + "</div>" +
+              (g.line_check && g.line_check.message ? '<div class="tip-time" style="color:#ffcc66;margin-top:6px">' + esc(g.line_check.message) + "</div>" : "") +
               '<div class="tip-time">' + esc(fmtTip(g.start_ct)) + (g.neutral_site ? " · Neutral" : "") + " · " + nVenues + " venues</div>" +
             "</div>" +
             '<div class="badges">' +
               (hasTM ? '<span class="badge badge-tm">Poly/Kalshi</span>' : "") +
+              (g.line_check && g.line_check.flagged ? '<span class="badge badge-live">Line mismatch · excluded</span>' : "") +
               (g.status !== "scheduled" ? '<span class="badge badge-live">' + esc(g.status) + "</span>" : "") +
             "</div>" +
           "</div>" +
@@ -960,6 +962,9 @@ function openDrawer(gameId) {
   const best = oddPer.best || {};
 
   let html = "";
+  if (g.line_check && g.line_check.message) {
+    html += '<div class="empty-state" style="color:#ffcc66">' + esc(g.line_check.message) + "</div>";
+  }
 
   // Model summary boxes
   if (m) {
